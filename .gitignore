@@ -1,0 +1,46 @@
+# ─── Python 缓存 ──────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# ─── 虚拟环境 ──────────────────────────────────
+venv/
+.venv/
+env/
+.env
+*.env
+
+# ─── IDE / 编辑器 ─────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ─── 数据集（通过下载脚本获取）────────────────
+data/plantdoc/
+data/plantdoc-temp/
+
+# ─── 训练中间产物 ────────────────────────────
+runs/
+outputs/
+models/weights/**/weights/epoch*.pt
+models/weights/**/weights/last.pt
+models/weights/**/exports/
+
+# ─── Claude 配置 ─────────────────────────────
+.claude/
+CLAUDE.md
+
+# ─── Jupyter ─────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ─── 环境变量文件 ────────────────────────────
+keys.txt
