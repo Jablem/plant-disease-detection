@@ -30,8 +30,13 @@
 ### 1. 克隆项目
 
 ```bash
-git clone <repo-url>
+# 方式一：Git 克隆
+git clone https://github.com/Jablem/plant-disease-detection.git
 cd plant-disease-detection
+
+# 方式二：直接下载 ZIP（无需安装 Git）
+# 访问 https://github.com/Jablem/plant-disease-detection
+# 点击绿色 "Code" 按钮 → "Download ZIP" → 解压即用
 ```
 
 ### 2. 安装依赖
@@ -44,8 +49,13 @@ pip install -r requirements.txt
 
 ### 3. 下载数据集
 
+> ⚠️ **注意**：仓库中**不包含**数据集文件（1.3GB+），需要通过脚本下载。
+
 ```bash
 make download
+# 或手动：
+python scripts/download_dataset.py          # 自动（推荐 Roboflow API）
+python scripts/download_dataset.py --method manual  # GitHub 手动下载 + 格式转换
 ```
 
 ### 4. 验证数据集
