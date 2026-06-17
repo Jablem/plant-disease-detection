@@ -11,6 +11,12 @@ install:
 download:
 	python scripts/download_dataset.py
 
+download-hf:
+	python scripts/download_dataset.py --method hf
+
+download-manual:
+	python scripts/download_dataset.py --method manual
+
 validate:
 	python scripts/validate_dataset.py
 

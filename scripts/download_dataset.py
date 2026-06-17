@@ -1,13 +1,17 @@
 """
 PlantDoc 数据集下载脚本
 
-方案 A：通过 Roboflow API 下载（推荐，已标注为 YOLO 格式）
-方案 B：从 GitHub 手动下载 Pascal VOC XML 格式并转换为 YOLO 格式
+方案 A（优先）：从 Hugging Face 下载（国内 hf-mirror.com 镜像，速度快）
+方案 B：通过 Roboflow API 下载（已标注为 YOLO 格式）
+方案 C：从 GitHub 手动下载 Pascal VOC XML 格式并转换为 YOLO 格式
 
 用法：
-    python scripts/download_dataset.py                # 默认：尝试 Roboflow
-    python scripts/download_dataset.py --method manual # 手动下载 + 转换
+    python scripts/download_dataset.py                    # 默认：自动选择最优方案
+    python scripts/download_dataset.py --method hf        # 强制 Hugging Face
+    python scripts/download_dataset.py --method roboflow  # 强制 Roboflow
+    python scripts/download_dataset.py --method manual    # 强制 GitHub + 转换
 """
+# 为国内用户：默认优先使用 Hugging Face 国内镜像 hf-mirror.com 下载
 
 import argparse
 import os
@@ -373,6 +377,183 @@ def verify_dataset() -> bool:
 
 
 # ======================================================================
+# 方案 C：Hugging Face 国内镜像下载（推荐国内用户）
+# ======================================================================
+
+HF_DATASET_NAME = "agyaatcoder/PlantDoc"
+HF_MIRROR = "https://hf-mirror.com"
+
+# PlantDoc 类别名 → class_id 的映射
+HF_CATEGORY_TO_ID = {name: i for i, name in enumerate(PLANTDOC_CLASSES)}
+
+
+def download_via_huggingface(use_mirror: bool = True) -> bool:
+    """通过 Hugging Face（国内镜像）下载 PlantDoc 数据集并转换为 YOLO 格式。
+
+    参数：
+        use_mirror: 是否使用 hf-mirror.com 国内镜像（默认 True）
+
+    返回：
+        True 表示下载成功
+    """
+    try:
+        from datasets import load_dataset
+    except ImportError:
+        print("❌ 请先安装 datasets 库：pip install datasets")
+        return False
+
+    if use_mirror:
+        # 设置 Hugging Face 国内镜像（国内下载满速）
+        os.environ["HF_ENDPOINT"] = HF_MIRROR
+        print(f"🌐 使用 Hugging Face 国内镜像：{HF_MIRROR}")
+    else:
+        # 还原默认
+        os.environ.pop("HF_ENDPOINT", None)
+
+    print(f"\n📥 从 Hugging Face 下载 PlantDoc 数据集...")
+    print(f"   数据集：{HF_DATASET_NAME}")
+    print(f"   镜像站：{HF_MIRROR if use_mirror else '官方（huggingface.co）'}")
+    print(f"   预计下载 ~992MB，请耐心等待...\n")
+
+    try:
+        # 下载数据集（HF 上的 PlantDoc 有 train + test 两个 split）
+        dataset = load_dataset(HF_DATASET_NAME, trust_remote_code=True)
+    except Exception as e:
+        print(f"❌ Hugging Face 下载失败：{e}")
+        print(f"   尝试切换镜像：设置 HF_ENDPOINT={HF_MIRROR}")
+        return False
+
+    print(f"✅ 下载完成！共 {len(dataset['train'])} 训练样本 + {len(dataset['test'])} 测试样本")
+
+    # 转换为 YOLO 格式
+    success = _convert_hf_dataset(dataset)
+    return success
+
+
+def _convert_hf_dataset(dataset) -> bool:
+    """将 Hugging Face 数据集（COCO 格式 bbox）转换为 YOLO txt 格式。
+
+    HF 数据集结构：
+    - image_id: 图片 ID
+    - image: PIL 图片
+    - width, height: 图片尺寸
+    - objects: {id, area, bbox: [xmin, ymin, w, h] (绝对像素), category: str}
+
+    划分策略：
+    - HF 只有 train/test 两个 split，从 train 中再切 15% 做 valid
+    """
+    print("\n🔄 转换 COCO bbox → YOLO txt 格式...")
+
+    import random
+    from sklearn.model_selection import train_test_split
+
+    random.seed(42)
+
+    # 清空目标目录
+    for subset in ["train", "valid", "test"]:
+        for subdir in ["images", "labels"]:
+            dir_path = DATA_DIR / subset / subdir
+            if dir_path.exists():
+                shutil.rmtree(str(dir_path))
+            dir_path.mkdir(parents=True, exist_ok=True)
+
+    # ── 处理 test split（保持不变）──
+    test_indices = list(range(len(dataset["test"])))
+    _write_split(dataset["test"], test_indices, "test")
+
+    # ── train → train + valid（85/15 划分）──
+    all_train_indices = list(range(len(dataset["train"])))
+    train_idx, valid_idx = train_test_split(
+        all_train_indices, test_size=0.15, random_state=42
+    )
+
+    _write_split(dataset["train"], train_idx, "train")
+    _write_split(dataset["train"], valid_idx, "valid")
+
+    # 更新 data.yaml
+    _update_data_yaml()
+
+    print("\n✅ YOLO 格式转换完成！")
+    return True
+
+
+def _write_split(hf_split, indices: list[int], subset: str) -> None:
+    """将 Hugging Face 数据集的指定索引写入 YOLO 目录结构。
+
+    对每张图片：
+    1. 保存 JPEG 图片到 {subset}/images/
+    2. 将 COCO bbox 转为 YOLO txt 写入 {subset}/labels/
+
+    COCO bbox: [x_min, y_min, width, height]（绝对像素）
+    YOLO bbox: [class_id, x_center, y_center, width, height]（归一化）
+    """
+    img_dir = DATA_DIR / subset / "images"
+    lbl_dir = DATA_DIR / subset / "labels"
+
+    # 跟踪类别统计
+    class_counts = {}
+    skipped = 0
+
+    for idx in indices:
+        sample = hf_split[idx]
+        image_id = sample["image_id"]
+
+        # 保存图片
+        img_path = img_dir / f"{image_id}.jpg"
+        sample["image"].save(str(img_path), quality=95)
+
+        img_w = sample["width"]
+        img_h = sample["height"]
+
+        # 转换 bbox
+        objects = sample["objects"]
+        yolo_lines = []
+
+        for i in range(len(objects["id"])):
+            category = objects["category"][i]
+            bbox = objects["bbox"][i]  # [xmin, ymin, w, h] 绝对像素
+
+            if category not in HF_CATEGORY_TO_ID:
+                skipped += 1
+                continue
+
+            class_id = HF_CATEGORY_TO_ID[category]
+            class_counts[category] = class_counts.get(category, 0) + 1
+
+            xmin, ymin, bw, bh = bbox
+
+            # COCO → YOLO 归一化
+            x_center = (xmin + bw / 2.0) / img_w
+            y_center = (ymin + bh / 2.0) / img_h
+            width = bw / img_w
+            height = bh / img_h
+
+            # 边界裁剪（防止浮点误差导致超出 [0,1]）
+            x_center = max(0.0, min(1.0, x_center))
+            y_center = max(0.0, min(1.0, y_center))
+            width = max(0.0, min(1.0, width))
+            height = max(0.0, min(1.0, height))
+
+            yolo_lines.append(
+                f"{class_id} {x_center:.6f} {y_center:.6f} {width:.6f} {height:.6f}"
+            )
+
+        # 写入 YOLO 标注文件
+        lbl_path = lbl_dir / f"{image_id}.txt"
+        with open(lbl_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(yolo_lines))
+
+    # 统计输出
+    total_boxes = sum(class_counts.values())
+    print(
+        f"   ✅ {subset}: {len(indices)} 张图片, "
+        f"{total_boxes} 个标注框"
+    )
+    if skipped:
+        print(f"      ⚠️ 跳过 {skipped} 个未知类别标注")
+
+
+# ======================================================================
 # 主入口
 # ======================================================================
 
@@ -380,14 +561,19 @@ def main():
     parser = argparse.ArgumentParser(description="下载 PlantDoc 数据集")
     parser.add_argument(
         "--method",
-        choices=["auto", "roboflow", "manual"],
+        choices=["auto", "huggingface", "hf", "roboflow", "manual"],
         default="auto",
-        help="下载方式：auto（自动选择）, roboflow（API）, manual（GitHub+转换）",
+        help="下载方式：auto（自动选择最优）, hf（HuggingFace 国内镜像）, roboflow（API）, manual（GitHub+转换）",
     )
     parser.add_argument(
         "--api-key",
         default=None,
         help="Roboflow API Key（也可通过环境变量 ROBOFLOW_API_KEY 设置）",
+    )
+    parser.add_argument(
+        "--no-mirror",
+        action="store_true",
+        help="HuggingFace 模式不使用国内镜像（使用 huggingface.co 官方）",
     )
     args = parser.parse_args()
 
@@ -397,12 +583,19 @@ def main():
 
     success = False
 
-    if args.method in ("auto", "roboflow"):
+    # 方案 0（优先）：Hugging Face 国内镜像
+    if args.method in ("auto", "huggingface", "hf"):
+        success = download_via_huggingface(use_mirror=not args.no_mirror)
+
+    # 方案 A：Roboflow API
+    if not success and args.method in ("auto", "roboflow"):
+        print("\n⚠️  Hugging Face 下载未成功，尝试方案 B：Roboflow API")
         api_key = args.api_key or os.environ.get("ROBOFLOW_API_KEY")
         success = download_via_roboflow(api_key)
 
+    # 方案 B：GitHub + VOC→YOLO 转换
     if not success and args.method in ("auto", "manual"):
-        print("\n⚠️  Roboflow 下载未成功，尝试方案 B：GitHub + VOC→YOLO 转换")
+        print("\n⚠️  Roboflow 下载未成功，尝试方案 C：GitHub + VOC→YOLO 转换")
         extracted = download_via_github()
         if extracted is not None:
             success = convert_dataset(extracted)
